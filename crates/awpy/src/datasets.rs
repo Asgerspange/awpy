@@ -1276,9 +1276,13 @@ impl RoundTracker {
         win_reason: i64,
     ) {
         // A match restart discards warmup/knife-round state and resets the
-        // canonical round counter.
+        // canonical round counter. A round backup restore rewinds the counter
+        // to an earlier round instead: the rounds up to it still stand, and only
+        // the ones being replayed are dropped.
         if total < self.prev_total {
-            if !self.rounds.is_empty() {
+            if total > 0 {
+                self.rounds.retain(|round| round.round_num <= total);
+            } else if !self.rounds.is_empty() {
                 self.before_restart = std::mem::take(&mut self.rounds);
             }
             self.start_tick = None;
@@ -4442,5 +4446,29 @@ mod tests {
         assert_eq!(rounds.len(), 3);
         assert_eq!(rounds[0].start_tick, Some(2000));
         assert_eq!(rounds[0].end_tick, 2900);
+    }
+
+    #[test]
+    fn a_round_restore_keeps_the_rounds_before_the_restored_one() {
+        let mut tracker = RoundTracker::default();
+        let (mut tick, mut total) = (0, 0);
+        play_rounds(&mut tracker, &mut tick, &mut total, 4);
+        // Round 5 is under way when the server loads the backup from the start of round 3.
+        tracker.step(tick, false, true, total, 0, 0);
+        tracker.step(tick + 100, false, false, total, 0, 0);
+        tick += 500;
+        total = 2;
+        tracker.step(tick, false, false, total, 0, 0);
+        tick += 500;
+        play_rounds(&mut tracker, &mut tick, &mut total, 3);
+
+        let rounds = tracker.finish();
+
+        assert_eq!(
+            rounds.iter().map(|round| round.round_num).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert_eq!(rounds[1].end_tick, 1900);
+        assert_eq!(rounds[2].start_tick, Some(5000));
     }
 }
